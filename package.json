@@ -8,3 +8,4 @@
     "db:init": "npx wrangler d1 execute paycloud-db --remote --file=./schema.sql"
   }
 }
+
