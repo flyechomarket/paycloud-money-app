@@ -1,0 +1,10 @@
+name = "paycloud-money-app"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Cloudflare Dashboard -> Worker Settings -> Bindings থেকে 'DB' নামে D1 database টি যুক্ত করুন।
+# (চাইলে নিচের লাইনগুলো আনকমেন্ট করে আপনার আসল database_id বসাতে পারেন)
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "paycloud-db"
+# database_id = "YOUR_D1_DATABASE_ID"

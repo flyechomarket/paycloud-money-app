@@ -1,0 +1,10 @@
+{
+  "name": "paycloud-money-app",
+  "version": "1.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy",
+    "db:init": "npx wrangler d1 execute paycloud-db --remote --file=./schema.sql"
+  }
+}
