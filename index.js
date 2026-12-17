@@ -288,9 +288,50 @@ export default {
       }
 
 
-      // POST /api/otp/request (Requires real email/SMS provider secret configured)
+      // Helper: SHA-256 hex for OTP hashing
+      async function sha256Hex(str) {
+        const digest = await crypto.subtle.digest("SHA-256", enc.encode(str));
+        return toHex(digest);
+      }
+
+      // POST /api/otp/request (Real 6-digit email OTP via Resend API + D1)
       if (path === "/api/otp/request" && method === "POST") {
-        return jsonRes({ error: "Real OTP provider (e.g. RESEND_API_KEY) is not configured in Cloudflare Workers Settings." }, 501);
+        if (!env.RESEND_API_KEY) {
+          return jsonRes({ error: "RESEND_API_KEY is not configured in Cloudflare Worker Variables & Secrets." }, 501);
+        }
+        const targetEmail = (env.OTP_RECIPIENT_EMAIL || me.email || "").trim();
+        if (!targetEmail || !targetEmail.includes("@")) {
+          return jsonRes({ error: "OTP_RECIPIENT_EMAIL is not configured in Cloudflare Worker Settings." }, 400);
+        }
+        await env.DB.prepare(
+          "CREATE TABLE IF NOT EXISTS otps (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+        ).run();
+        const randVal = crypto.getRandomValues(new Uint32Array(1))[0] % 900000 + 100000;
+        const otpCode = String(randVal);
+        const codeHash = await sha256Hex(`${me.id}:${otpCode}:${jwtSecret}`);
+        const expiresAt = Date.now() + 5 * 60 * 1000;
+        await env.DB.prepare("UPDATE otps SET used = 1 WHERE user_id = ? AND used = 0").bind(me.id).run();
+        await env.DB.prepare("INSERT INTO otps (user_id, code_hash, expires_at, used) VALUES (?, ?, ?, 0)").bind(me.id, codeHash, expiresAt).run();
+
+        const fromAddr = env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+        const mailRes = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            from: fromAddr,
+            to: [targetEmail],
+            subject: "Your Verification Code (OTP)",
+            html: `<div style="font-family:sans-serif;padding:16px;"><h2>Verification Code</h2><p>Your 6-digit OTP code is:</p><div style="font-size:28px;font-weight:bold;letter-spacing:4px;margin:12px 0;">${otpCode}</div><p style="color:#666;font-size:12px;">This code expires in 5 minutes.</p></div>`
+          })
+        });
+        if (!mailRes.ok) {
+          const errText = await mailRes.text().catch(() => "");
+          return jsonRes({ error: `Email send failed (${mailRes.status}): ${errText.slice(0, 140)}` }, 502);
+        }
+        return jsonRes({ ok: true, message: "Verification code sent." });
       }
 
       // POST /api/withdraw (bKash, Nagad, Rocket, Binance)
@@ -307,13 +348,34 @@ export default {
         }
         if (!account) return jsonRes({ error: "রিসিভার নম্বর বা অ্যাকাউন্ট দিন।" }, 400);
         if (methodName === "Bank" && !bankName) return jsonRes({ error: "ব্যাংকের নাম (Bank Name) লিখুন।" }, 400);
-        if (me.balance < amount) return jsonRes({ error: "পর্যাপ্ত ব্যালেন্স নেই।" }, 400);
+        const feePct = Number(settings.transfer_fee_pct || 0);
+        const fee = Number((amount * feePct / 100).toFixed(2));
+        const totalDebit = Number((amount + fee).toFixed(2));
+        if (me.balance < totalDebit) return jsonRes({ error: "পর্যাপ্ত ব্যালেন্স নেই।" }, 400);
+
+        // Verify real server-side OTP from D1 before executing transfer
+        const otpInput = String(body.otp_code || "").trim();
+        if (!otpInput) return jsonRes({ error: "প্রথমে Send Code দিয়ে ইমেইলে পাওয়া ৬-ডিজিট OTP কোডটি দিন।" }, 400);
+        await env.DB.prepare(
+          "CREATE TABLE IF NOT EXISTS otps (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+        ).run();
+        const latestOtp = await env.DB.prepare(
+          "SELECT * FROM otps WHERE user_id = ? AND used = 0 ORDER BY id DESC LIMIT 1"
+        ).bind(me.id).first();
+        if (!latestOtp || Date.now() > Number(latestOtp.expires_at)) {
+          return jsonRes({ error: "OTP কোডটির মেয়াদ শেষ বা পাওয়া যায়নি। নতুন কোড পাঠান।" }, 400);
+        }
+        const inputHash = await sha256Hex(`${me.id}:${otpInput}:${jwtSecret}`);
+        if (inputHash !== latestOtp.code_hash) {
+          return jsonRes({ error: "ভুল OTP কোড দিয়েছেন।" }, 400);
+        }
         const trxId = genUniqueTrxId("WD", "TXN");
         const batchRes = await env.DB.batch([
-          env.DB.prepare("UPDATE users SET balance = ROUND(balance - ?, 2) WHERE id = ? AND balance >= ?").bind(amount, me.id, amount),
+          env.DB.prepare("UPDATE users SET balance = ROUND(balance - ?, 2) WHERE id = ? AND balance >= ?").bind(totalDebit, me.id, totalDebit),
+          env.DB.prepare("UPDATE otps SET used = 1 WHERE id = ?").bind(latestOtp.id),
           env.DB.prepare(
-            "INSERT INTO transactions (type, from_user_id, to_user_id, amount, fee, method, bank_name, account, trx_id, ext_trx_id, note, status) VALUES ('withdraw', ?, NULL, ?, 0, ?, ?, ?, ?, '', ?, 'pending')"
-          ).bind(me.id, amount, methodName, bankName, account, trxId, note)
+            "INSERT INTO transactions (type, from_user_id, to_user_id, amount, fee, method, bank_name, account, trx_id, ext_trx_id, note, status) VALUES ('withdraw', ?, NULL, ?, ?, ?, ?, ?, ?, '', ?, 'pending')"
+          ).bind(me.id, amount, fee, methodName, bankName, account, trxId, note)
         ]);
         if (!batchRes[0]?.meta?.changes) return jsonRes({ error: "ব্যালেন্স অপর্যাপ্ত।" }, 409);
         return jsonRes({ ok: true, trx_id: trxId, method: methodName, bank_name: bankName, amount, account });
