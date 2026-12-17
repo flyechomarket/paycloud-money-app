@@ -7,4 +7,4 @@ compatibility_date = "2025-01-01"
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "paycloud-db"
-# database_id = "YOUR_D1_DATABASE_ID"
+# database_id = "5fd397ba-cb56-4ac2-b0de-b29973ab9728"
