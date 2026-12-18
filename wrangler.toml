@@ -6,3 +6,4 @@ compatibility_date = "2025-01-01"
 binding = "DB"
 database_name = "paycloud-db"
 database_id = "ee10cb55-b49a-4e57-9906-40669c3e777e"
+
