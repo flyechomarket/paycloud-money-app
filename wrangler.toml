@@ -6,6 +6,6 @@ compatibility_date = "2025-01-01"
 # (চাইলে নিচের লাইনগুলো আনকমেন্ট করে আপনার আসল database_id বসাতে পারেন)
 # [[d1_databases]]
 # binding = "DB"
-# database_name = "paycloud-db"
+# database_name = "cloudpay-db"
 # database_id = "058571a1-442a-4ffb-97b3-2c9da946c94d"
 
