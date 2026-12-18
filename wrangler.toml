@@ -4,5 +4,5 @@ compatibility_date = "2025-01-01"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "cloudpay_db"
-database_id = "058571a1-442a-4ffb-97b3-2c9da946c94d"
+database_name = "paycloud-db"
+database_id = "ee10cb55-b49a-4e57-9906-40669c3e777e"
